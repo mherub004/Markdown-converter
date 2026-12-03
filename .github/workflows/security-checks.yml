@@ -1,0 +1,26 @@
+name: Security checks
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [security/bound-conversion-server-inputs-2026-12-03]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npm run lint
+      - run: npm run build
+      - name: Assert upload and conversion safeguards
+        run: |
+          grep -q 'limit: "12mb"' server.ts
+          grep -q 'MAX_FILE_BYTES = 8' server.ts
+          grep -q 'MAX_CONVERSIONS_PER_WINDOW' server.ts
+          grep -q 'ALLOWED_MIME_TYPES' server.ts
+          grep -q 'selectedFile.size > 8' App.tsx
