@@ -88,7 +88,7 @@ app.post("/api/convert", limitConversions, async (req, res) => {
     }
 
     const safeFileName = typeof fileName === "string"
-      ? path.basename(fileName).replace(/[\\x00-\\x1f\\x7f]/g, "").slice(0, 255)
+      ? path.basename(fileName).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 255)
       : "document";
     const extension = safeFileName.split(".").pop()?.toLowerCase() || "";
     const extensionTypes: Record<string, string> = {
@@ -111,7 +111,7 @@ app.post("/api/convert", limitConversions, async (req, res) => {
     const cleanSpelling = options.cleanSpelling === true;
     const codeBlocks = options.codeBlocks !== false;
     const language = typeof options.language === "string"
-      ? options.language.replace(/[\\r\\n\\x00-\\x1f]/g, " ").slice(0, 60)
+      ? options.language.replace(/[\r\n\x00-\x1f]/g, " ").slice(0, 60)
       : "Original Language";
 
     // Build the instruction based on user preferences
@@ -152,20 +152,7 @@ app.post("/api/convert", limitConversions, async (req, res) => {
 
     systemInstruction += "\nAlways focus on maintaining the exact meaning and layout intent of the document. If there are headers or footers like page numbers, omit them to keep the document continuous.";
 
-    // Map common file types to compatible Gemini types
-    let mimeType = fileType || "application/pdf";
-    if (fileName) {
-      const ext = fileName.split(".").pop()?.toLowerCase();
-      if (ext === "pdf") mimeType = "application/pdf";
-      else if (ext === "png") mimeType = "image/png";
-      else if (ext === "jpg" || ext === "jpeg") mimeType = "image/jpeg";
-      else if (ext === "webp") mimeType = "image/webp";
-      else if (ext === "txt") mimeType = "text/plain";
-      else if (ext === "html" || ext === "htm") mimeType = "text/html";
-      else if (ext === "md") mimeType = "text/markdown";
-      else if (ext === "json") mimeType = "application/json";
-      else if (ext === "csv") mimeType = "text/csv";
-    }
+    // MIME type was validated against the allowlist above.
 
     // Build the request contents payload
     const documentPart = {
