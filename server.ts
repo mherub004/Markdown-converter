@@ -10,9 +10,40 @@ dotenv.config();
 const app = express();
 const PORT = 3000;
 
-// Configure body parser with high limit to handle uploaded document base64 payloads
-app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ limit: "50mb", extended: true }));
+// Uploaded files are capped at 8 MiB; base64 adds roughly 33% overhead.
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_BASE64_CHARS = 4 * Math.ceil(MAX_FILE_BYTES / 3);
+const ALLOWED_MIME_TYPES = new Set([
+  "application/pdf", "image/png", "image/jpeg", "image/webp",
+  "text/plain", "text/html", "text/markdown", "application/json", "text/csv",
+]);
+const CONVERSION_WINDOW_MS = 60_000;
+const MAX_CONVERSIONS_PER_WINDOW = 20;
+const conversionAttempts = new Map();
+
+app.use(express.json({ limit: "12mb", strict: true }));
+
+function limitConversions(req, res, next) {
+  // Use the direct socket address; do not trust caller-controlled forwarding headers.
+  const key = req.socket.remoteAddress || "unknown";
+  const now = Date.now();
+  let entry = conversionAttempts.get(key);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, resetAt: now + CONVERSION_WINDOW_MS };
+    conversionAttempts.set(key, entry);
+  }
+  if (entry.count >= MAX_CONVERSIONS_PER_WINDOW) {
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(429).json({ error: "Too many conversions. Try again in a minute." });
+  }
+  entry.count += 1;
+  if (conversionAttempts.size > 10_000) {
+    for (const [address, value] of conversionAttempts) {
+      if (value.resetAt <= now) conversionAttempts.delete(address);
+    }
+  }
+  return next();
+}
 
 // Initialize GoogleGenAI client (lazy load/fallback checked on call)
 let aiClient: GoogleGenAI | null = null;
@@ -36,22 +67,52 @@ function getAiClient(): GoogleGenAI {
 }
 
 // API endpoint for converting documents
-app.post("/api/convert", async (req, res) => {
+app.post("/api/convert", limitConversions, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
-    const { fileName, fileType, fileData, options } = req.body;
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      return res.status(400).json({ error: "Invalid request body." });
+    }
+    const { fileName, fileType, fileData } = req.body;
+    const options = req.body.options && typeof req.body.options === "object" && !Array.isArray(req.body.options)
+      ? req.body.options
+      : {};
 
-    if (!fileData) {
+    if (typeof fileData !== "string" || fileData.length === 0) {
       return res.status(400).json({ error: "No document data provided." });
+    }
+    if (fileData.length > MAX_BASE64_CHARS || fileData.length % 4 !== 0 ||
+        !/^[A-Za-z0-9+/]+={0,2}$/.test(fileData) ||
+        Buffer.byteLength(fileData, "base64") > MAX_FILE_BYTES) {
+      return res.status(413).json({ error: "Document must be a valid base64 file no larger than 8 MB." });
+    }
+
+    const safeFileName = typeof fileName === "string"
+      ? path.basename(fileName).replace(/[\\x00-\\x1f\\x7f]/g, "").slice(0, 255)
+      : "document";
+    const extension = safeFileName.split(".").pop()?.toLowerCase() || "";
+    const extensionTypes: Record<string, string> = {
+      pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+      webp: "image/webp", txt: "text/plain", html: "text/html", htm: "text/html",
+      md: "text/markdown", json: "application/json", csv: "text/csv",
+    };
+    const mimeType = extensionTypes[extension] || (typeof fileType === "string" ? fileType : "");
+    if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+      return res.status(415).json({ error: "Unsupported document type." });
     }
 
     const ai = getAiClient();
 
-    // Default configuration options
-    const style = options?.style || "Standard Markdown";
-    const extractTables = options?.extractTables !== false;
-    const cleanSpelling = !!options?.cleanSpelling;
-    const codeBlocks = options?.codeBlocks !== false;
-    const language = options?.language || "Original Language";
+    // Accept only known formatting modes and bounded option values.
+    const allowedStyles = new Set(["Standard Markdown", "Academic/Technical", "Executive Summary", "Raw OCR"]);
+    const requestedStyle = typeof options.style === "string" ? options.style : "Standard Markdown";
+    const style = allowedStyles.has(requestedStyle) ? requestedStyle : "Standard Markdown";
+    const extractTables = options.extractTables !== false;
+    const cleanSpelling = options.cleanSpelling === true;
+    const codeBlocks = options.codeBlocks !== false;
+    const language = typeof options.language === "string"
+      ? options.language.replace(/[\\r\\n\\x00-\\x1f]/g, " ").slice(0, 60)
+      : "Original Language";
 
     // Build the instruction based on user preferences
     let systemInstruction = 
@@ -115,7 +176,7 @@ app.post("/api/convert", async (req, res) => {
     };
 
     const textPart = {
-      text: `Please convert this document "${fileName || 'document'}" into beautiful Markdown using the active settings.`,
+      text: `Please convert this document "${safeFileName}" into beautiful Markdown using the active settings.`,
     };
 
     // Use gemini-3.5-flash since it handles multimodal documents exceptionally well
@@ -139,7 +200,7 @@ app.post("/api/convert", async (req, res) => {
   } catch (error: any) {
     console.error("Conversion error:", error);
     res.status(500).json({
-      error: error.message || "An error occurred during document conversion.",
+      error: "An error occurred during document conversion.",
     });
   }
 });
