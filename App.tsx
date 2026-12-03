@@ -126,6 +126,10 @@ export default function App() {
   };
 
   const processFile = (selectedFile: File) => {
+    if (selectedFile.size > 8 * 1024 * 1024) {
+      setError("Maximum supported file size is 8 MB.");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (e) => {
       const result = e.target?.result as string;
