@@ -1,1 +1,7 @@
+# This repository intentionally ignores all untracked files by default.
+# Existing tracked project files remain tracked.
+
 *
+!.gitignore
+!.env.example
+!.env.template
